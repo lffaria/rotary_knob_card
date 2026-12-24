@@ -120,8 +120,22 @@ function colorToRgba(color, alpha = 1) {
  * @param {number} count - Total number of options
  * @returns {number} Angle in radians
  */
-function angleForIndex(i, count) {
-  return ((i / count) * 360 - 90) * (Math.PI / 180);
+// An `angles` list is used only if it has one number per option.
+function hasCustomAngles(angles, count) {
+  return Array.isArray(angles) && angles.length === count &&
+    angles.every(a => a !== null && a !== "" && Number.isFinite(Number(a)));
+}
+
+function degreesForIndex(i, count, c) {
+  if (hasCustomAngles(c.angles, count)) return Number(c.angles[i]);
+  const { startAngle: start, sweepAngle: sweep } = c;
+  // Full circle: the last option must not overlap the first one.
+  const step = sweep >= 360 ? 360 / count : sweep / Math.max(1, count - 1);
+  return start + i * step;
+}
+
+function angleForIndex(i, count, c) {
+  return (degreesForIndex(i, count, c) - 90) * (Math.PI / 180);
 }
 
 /**
@@ -156,6 +170,7 @@ function generateCardCss(c) {
     .option-label:hover { opacity: 1; background: ${colorToRgba(accentColor, 0.15)}; }
     .option-label.active { opacity: 1; color: ${accentColor}; font-weight: 600; }
     .knob-outer:focus-visible, .option-label:focus-visible { outline: 2px solid ${accentColor}; outline-offset: 2px; }
+    ha-card.disabled { opacity: 0.4; pointer-events: none; }
     ha-card.unavailable .knob-outer { opacity: 0.4; cursor: not-allowed; }
     ha-card.unavailable .option-label { opacity: 0.4; cursor: not-allowed; }
     .label { margin-top: 4px; font-size: ${stateFontSize}px; font-weight: 500; color: ${textColor}; text-align: center; }
@@ -260,6 +275,9 @@ class RotaryKnobCard extends HTMLElement {
     return {
       knobSize,
       knobRadius,
+      angles: cfg.angles,
+      startAngle: getNum('start_angle', 0, -360, 360),
+      sweepAngle: getNum('sweep_angle', 360, 1, 360),
       labelRingRadius: knobRadius + labelGap,
       labelGap,
       labelMaxWidth: getNum('label_max_width', 92, 10, 400),
@@ -334,6 +352,11 @@ class RotaryKnobCard extends HTMLElement {
 
     try {
       const stateObj = hass.states?.[this._config.entity];
+
+      // Optional power gate: checked on every update, before the early return.
+      const gate = this._config.enable_entity;
+      this._disabled = !!gate && hass.states?.[gate]?.state !== "on";
+      this._card.classList.toggle("disabled", this._disabled);
 
       // Home Assistant replaces the state object only when it changes,
       // so an identical reference means nothing to do.
@@ -453,7 +476,7 @@ class RotaryKnobCard extends HTMLElement {
      if (!c.showLabels) return "";
      const { labelRingRadius, labelMaxWidth } = c;
      return this._displayLabels.map((label, i) => {
-       const angleRad = angleForIndex(i, options.length);
+       const angleRad = angleForIndex(i, options.length, c);
        const x = labelRingRadius * Math.cos(angleRad);
        const y = labelRingRadius * Math.sin(angleRad);
        const cosVal = Math.cos(angleRad);
@@ -475,7 +498,7 @@ class RotaryKnobCard extends HTMLElement {
     if (!c.showLabels || !c.showPositionMarkers) return "";
     const markerRadius = c.knobRadius + c.markerDistance;
     return options.map((_, i) => {
-      const angleRad = angleForIndex(i, options.length);
+      const angleRad = angleForIndex(i, options.length, c);
       const x = markerRadius * Math.cos(angleRad);
       const y = markerRadius * Math.sin(angleRad);
       return `<div class="position-marker" style="transform: translate(${x}px, ${y}px) translate(-50%, -50%);"></div>`;
@@ -495,7 +518,9 @@ class RotaryKnobCard extends HTMLElement {
     const idx = options.indexOf(state);
 
     if (idx >= 0 && options.length) {
-      const target = (idx / options.length) * 360;
+      const c = this._resolveConfig();
+      const target = degreesForIndex(idx, options.length, c);
+      const direct = c.sweepAngle < 360 || hasCustomAngles(c.angles, options.length);
       const first = this._rot === undefined;
       if (first) {
         // First render: jump to the target angle instantly.
@@ -503,7 +528,10 @@ class RotaryKnobCard extends HTMLElement {
         this._knobEl.style.transition = "none";
       } else {
         // Compute the shortest signed delta in [-180, 180).
-        const delta = ((target - (this._rot % 360)) + 540) % 360 - 180;
+        // Custom angles or a partial arc: turn by the difference between them.
+        const delta = direct
+          ? target - this._rot
+          : ((target - (this._rot % 360)) + 540) % 360 - 180;
         this._rot += delta;
       }
       this._knobEl.style.transform = `rotate(${this._rot}deg)`;
@@ -545,7 +573,7 @@ class RotaryKnobCard extends HTMLElement {
 
     // Type safety: ensure the option is a non-empty string.
     if (!hass || !config || typeof option !== "string" || option === "") return;
-    if (!this._stateObj || this._unavailable) return;
+    if (!this._stateObj || this._unavailable || this._disabled) return;
     if (option === this._state) return;
 
     // Throttle: rapid clicks / click series do not produce service spam.

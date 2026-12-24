@@ -103,3 +103,12 @@ knob_color: "#5a3d2b"
 show_position_markers: true
 marker_distance: 20
 ```
+
+New options:
+
+| Option | Default | Description |
+|---|---|---|
+| `angles` | none | One angle per option, in degrees clockwise from 12 o'clock |
+| `start_angle` | `0` | Angle of the first mark |
+| `sweep_angle` | `360` | Arc from the first to the last mark |
+| `enable_entity` | none | The knob is disabled unless this entity is `on` |
